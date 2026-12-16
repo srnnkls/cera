@@ -21,9 +21,17 @@
 (require 'evil)
 (require 'cera)
 
-(cera-register-borrowed-locals
- 'evil-previous-state 'evil-previous-state-alist 'evil-next-state
- 'evil-cera--state-before 'evil-cera--session)
+(defun evil-cera--state-hooks ()
+  "Return the entry and exit hooks of every Evil state."
+  (mapcan (lambda (state)
+            (list (evil-state-property (car state) :entry-hook)
+                  (evil-state-property (car state) :exit-hook)))
+          evil-state-properties))
+
+(apply #'cera-register-borrowed-locals
+       'evil-previous-state 'evil-previous-state-alist 'evil-next-state
+       'evil-cera--state-before 'evil-cera--session
+       (evil-cera--state-hooks))
 
 (defvar-local evil-cera--state-before nil
   "Evil state preceding the current Cera session.")
@@ -32,10 +40,16 @@
   "Session whose Evil state this adapter owns.")
 
 (defun evil-cera--setup (session)
-  "Normalize Evil's keymaps for SESSION and start inserting into it."
+  "Normalize Evil's keymaps for SESSION and start inserting into it.
+The state hooks the buffer set for itself are held off: they act on the
+buffer as its mode has it, as a terminal handing its screen back to the
+process on entering insert state, which repaints the field away."
   (when (bound-and-true-p evil-local-mode)
     (setq evil-cera--state-before evil-state
           evil-cera--session session)
+    (dolist (hook (evil-cera--state-hooks))
+      (when (local-variable-p hook)
+        (set hook (and (memq t (symbol-value hook)) '(t)))))
     (evil-normalize-keymaps)
     (unless (eq evil-state 'emacs)
       (evil-insert-state))))

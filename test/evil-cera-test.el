@@ -96,6 +96,40 @@
             (evil-local-mode -1)))))))
 
 
+(ert-deftest cera-evil-holds-the-buffer-s-own-state-hooks-off ()
+  "A state hook the buffer set for itself does not run while the field is open.
+A terminal hands its buffer back to the process on entering insert state,
+which repaints the field away."
+  (skip-unless (require 'evil nil t))
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (insert "source\nnext")
+      (goto-char 2)
+      (let ((ran nil) (global nil))
+        (evil-local-mode 1)
+        (evil-normal-state)
+        (add-hook 'evil-insert-state-entry-hook (lambda () (push 'local ran)) nil t)
+        (add-hook 'evil-normal-state-entry-hook (lambda () (push 'local ran)) nil t)
+        (let ((default (default-value 'evil-insert-state-entry-hook)))
+          (add-hook 'evil-insert-state-entry-hook (lambda () (setq global t)))
+          (unwind-protect
+              (cera-test--reading
+                  (lambda ()
+                    (should (eq evil-state 'insert))
+                    (evil-normal-state)
+                    (evil-insert-state)
+                    (insert "draft")
+                    (cera-accept))
+                (should (equal (cera-read nil) "draft"))
+                (should-not ran)
+                (should global)
+                (should (local-variable-p 'evil-insert-state-entry-hook))
+                (evil-insert-state)
+                (should (equal ran '(local))))
+            (set-default 'evil-insert-state-entry-hook default)
+            (evil-local-mode -1)))))))
+
 (ert-deftest cera-evil-corfu-keyboard-inserts-then-saves ()
   "RET completes and then saves in a real Evil and Corfu command loop."
   (skip-unless (and (featurep 'corfu) (require 'evil nil t)))
