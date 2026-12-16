@@ -1055,6 +1055,36 @@ that completes on its own."
                         (cera-pane :id 'input :kind 'input :text "")) nil)
                  ""))))))
 
+(ert-deftest cera-update-survives-a-repaint-taking-the-closing-newline ()
+  "A field whose closing newline a terminal repainted away is still redrawn.
+A terminal rewrites its rows without modification hooks, and the field's
+end is left on the end of the buffer."
+  (save-window-excursion
+    (with-temp-buffer
+      (insert "row\nprompt")
+      (set-window-buffer (selected-window) (current-buffer))
+      (cera-test--reading
+          (lambda ()
+            (let ((inhibit-modification-hooks t))
+              (delete-region (cera--session-end cera--active) (point-max)))
+            (should (= (cera--session-end cera--active) (point-max)))
+            (let ((made 0)
+                  (make (symbol-function 'make-overlay)))
+              (cl-letf (((symbol-function 'make-overlay)
+                         (lambda (&rest arguments)
+                           (when (> (cl-incf made) 1000)
+                             (error "Drawing the field does not end"))
+                           (apply make arguments))))
+                (should (cera-update-pane 'status "status"))))
+            (cera-accept))
+        (should (equal
+                 (cera-read-stack
+                  (list (cera-pane :id 'input :kind 'input :text "draft")
+                        (cera-pane :id 'status :kind 'readonly :text ""
+                                   :bracket nil :align 'input))
+                  nil)
+                 "draft"))))))
+
 (ert-deftest cera-single-line-context-keeps-its-lower-corner ()
   "Separate one-line panes each retain a lower corner, with or without labels."
   (dolist (position '(top bottom))
