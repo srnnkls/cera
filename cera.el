@@ -692,9 +692,13 @@ every row the pane shows starts behind it as they do."
                     (line-beginning-position)))))
 
 (defun cera--display-widths ()
-  "Return the text widths of windows displaying this buffer."
+  "Return the text widths of windows displaying this buffer.
+The columns a window's line numbers take are no part of its text."
   (mapcar (lambda (window)
-            (cons window (window-body-width (or window (selected-window)))))
+            (cons window
+                  (with-selected-window (or window (selected-window))
+                    (- (window-body-width)
+                       (ceiling (line-number-display-width 'columns))))))
           (or (get-buffer-window-list (current-buffer) nil t) '(nil))))
 
 (defun cera--pane-face ()

@@ -1874,6 +1874,17 @@ the panes are drawn as."
       (should (> (cera--last-row-column (selected-window))
                  (window-body-width))))))
 
+(ert-deftest cera-display-widths-leave-out-line-numbers ()
+  "Columns taken by line numbers are columns a pane row cannot use."
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (cl-letf (((symbol-function 'line-number-display-width)
+                 (lambda (&optional _) 4)))
+        (should (equal (cera--display-widths)
+                       (list (cons (selected-window)
+                                   (- (window-body-width) 4)))))))))
+
 (ert-deftest cera-pane-show-beside-the-last-line-without-a-newline ()
   (with-temp-buffer
     (insert "alpha")
