@@ -1852,6 +1852,28 @@ the panes are drawn as."
         (insert "!")
         (should (= (overlay-start overlay) 7))))))
 
+(ert-deftest cera-pane-show-beside-a-line-past-the-edge-opens-a-line-below ()
+  "A first row with no room left past its line starts under it, at COLUMN."
+  (should (equal (split-string (substring-no-properties
+                                (cera--beside-text
+                                 (list (cera-pane :id 'note :kind 'readonly
+                                                  :text "one two"))
+                                 30 10 40))
+                               "\n")
+                 '("" "          one two"))))
+
+(ert-deftest cera-pane-show-beside-a-wrapped-line-follows-its-last-row ()
+  "A wrapped line is measured from the start of the row it ends on."
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (setq truncate-lines nil)
+      (insert (make-string (+ (window-body-width) 5) ?x))
+      (should (< (cera--last-row-column (selected-window)) 10))
+      (setq truncate-lines t)
+      (should (> (cera--last-row-column (selected-window))
+                 (window-body-width))))))
+
 (ert-deftest cera-pane-show-beside-the-last-line-without-a-newline ()
   (with-temp-buffer
     (insert "alpha")

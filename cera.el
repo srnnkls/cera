@@ -1168,8 +1168,10 @@ The cap counts the pane's indentation, so the text has what is left."
 WIDTH is the columns the window shows.  The run up to the first row
 carries no face, so whatever the line wears shows through it; the runs
 opening the rows below are faced, since display-only lines have nothing
-behind them to show.  A window too narrow to leave a row room past
-COLUMN gets the rows unwrapped."
+behind them to show.  A first row that would run past the window's edge,
+as one past a truncated line or a wrapped line's long last row does,
+opens a line of its own under the line instead.  A window too narrow to
+leave a row room past COLUMN gets the rows unwrapped."
   (let* ((room (- width column 1))
          (rows (mapcan
                 (lambda (pane)
@@ -1190,10 +1192,23 @@ COLUMN gets the rows unwrapped."
                              (cera-pane-wrap pane)))))
                 panes)))
     (when rows
-      (concat (make-string (max 1 (- column start)) ?\s)
-              (cera--own-face
-               (mapconcat #'identity rows
-                          (concat "\n" (make-string column ?\s))))))))
+      (let ((lead (max column (1+ start)))
+            (body (mapconcat #'identity rows
+                             (concat "\n" (make-string column ?\s)))))
+        (if (< (+ lead (string-width (car rows))) width)
+            (concat (make-string (- lead start) ?\s) (cera--own-face body))
+          (concat "\n" (cera--own-face (concat (make-string column ?\s) body))))))))
+
+(defun cera--last-row-column (window)
+  "Return the column the line point is on ends at, on its last row in WINDOW.
+A line WINDOW wraps ends on a row of its own, counted from that row's
+start; nil for WINDOW counts from the line's start."
+  (let ((end (current-column)))
+    (if window
+        (save-excursion
+          (vertical-motion 0 window)
+          (- end (current-column)))
+      end)))
 
 (defun cera--draw-beside (shown panes)
   "Draw PANES of SHOWN beside the line point is on, from its column.
@@ -1201,12 +1216,12 @@ The overlay covers the line's newline and carries the rows in front of
 it, starting after the line's text, so what is typed at the end of the
 line stays in front of them.  The last line of a buffer has no newline
 to cover, and carries them after itself instead."
-  (let* ((eol (line-end-position))
-         (start (progn (goto-char eol) (current-column)))
+  (let* ((eol (goto-char (line-end-position)))
          (ending (= eol (point-max))))
     (dolist (geometry (cera-shown-widths shown))
       (when-let* ((text (cera--beside-text panes (cdr geometry)
-                                           (cera-shown-column shown) start)))
+                                           (cera-shown-column shown)
+                                           (cera--last-row-column (car geometry)))))
         (let ((overlay (make-overlay eol (if ending eol (1+ eol)) nil t nil)))
           (unless ending
             (overlay-put overlay 'face (cera--pane-face)))
