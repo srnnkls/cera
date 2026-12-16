@@ -77,9 +77,10 @@ BELOW is non-nil when the rows follow ANCHOR's row rather than precede
 the one after it.  ALIGNED is the prefix the rows sit behind in CHILD,
 SOURCE-PREFIX the one they sit behind in PARENT, BINDINGS what PARENT
 had before the field borrowed its settings, and PLACED what the
-frame's position was last worked out from."
+frame's position was last worked out from.  RISE is the pixels from
+the top of the held rows to the row the anchor closes."
   parent window child frame session input holder anchor below rows
-  aligned source-prefix bindings placed under under-rows)
+  aligned source-prefix bindings placed under under-rows rise)
 
 (defvar-local cera-frame--field nil
   "The field written in a child frame over this buffer, or in it.")
@@ -371,9 +372,32 @@ Return non-nil when the field holds a pane of that name."
 FORCE redraws them with the count as it was, for a pane under them."
   (when (or force (not (eql rows (cera-frame--field-rows field))))
     (setf (cera-frame--field-rows field) rows)
-    (let ((holder (cera-frame--field-holder field)))
-      (overlay-put holder 'before-string (cera-frame--rows-text field rows))
-      (overlay-put holder 'line-spacing (cera-frame--space-below field)))))
+    (let ((holder (cera-frame--field-holder field))
+          (text (cera-frame--rows-text field rows)))
+      (overlay-put holder 'before-string text)
+      (overlay-put holder 'line-spacing (cera-frame--space-below field))
+      (setf (cera-frame--field-rise field) (cera-frame--rise field text)))))
+
+(defun cera-frame--rise (field text)
+  "Return the pixels from the top of FIELD's held rows TEXT to their last row.
+A row carrying a glyph of a taller font, as the input's prefix may be,
+stands taller than the window's line height, so the rows are laid out
+as the window draws them, before it has drawn them.  Nil off the window."
+  (let* ((window (cera-frame--field-window field))
+         (parent (cera-frame--field-parent field))
+         (rows (string-remove-prefix "\n" text))
+         (end (cl-position ?\n rows :from-end t)))
+    (cond
+     ((not (window-live-p window)) nil)
+     ((null end) 0)
+     (t (let ((remapping (buffer-local-value 'face-remapping-alist parent))
+              (spacing (buffer-local-value 'line-spacing parent)))
+          (with-temp-buffer
+            (setq-local face-remapping-alist remapping
+                        line-spacing spacing
+                        truncate-lines t)
+            (insert (substring rows 0 end))
+            (cdr (buffer-text-pixel-size nil window))))))))
 
 (defun cera-frame--space-below (field)
   "Return the pixels kept under FIELD's input rows, or nil for none."
@@ -402,7 +426,8 @@ after the field opened moves the source line down."
                (marker-position (cera-frame--field-anchor field))
                (cera-frame--field-rows field)
                (cera--session-static-overlays (cera-frame--field-session field))
-               (cera-frame--field-under-rows field)))))
+               (cera-frame--field-under-rows field)
+               (cera-frame--field-rise field)))))
 
 (defun cera-frame--place (field &optional force)
   "Lay FIELD's frame over the rows held open for it, or hide it off-screen.
@@ -423,17 +448,16 @@ it."
       (let* ((window (cera-frame--field-window field))
              (parent (cera-frame--field-parent field))
              (anchor (nth 3 key))
-             (rows (or (nth 4 key) 1))
-             (under (or (nth 6 key) 0))
              (visible (with-current-buffer parent
                         (pos-visible-in-window-p anchor window t))))
         (if (not (consp visible))
             (when (frame-visible-p frame) (make-frame-invisible frame))
           (let* ((edges (nth 2 key))
-                 (line (window-default-line-height window))
                  (x (- (nth 0 edges) (car (cera-frame--fringes window))))
                  (y (- (cera-frame--row-top window (nth 1 visible))
-                       (* line (+ (1- rows) under)))))
+                       (or (nth 7 key)
+                           (* (window-default-line-height window)
+                              (+ (1- (or (nth 4 key) 1)) (or (nth 6 key) 0)))))))
             (unless (equal (frame-position frame) (cons x y))
               (set-frame-position frame x y))
             (unless (frame-visible-p frame) (make-frame-visible frame)))))))))
@@ -511,22 +535,25 @@ on the screen as that row and scrolled out of sight."
 (defun cera-frame--keep-in-window (field)
   "Scroll the window FIELD is read over so its rows are within it.
 The window's own point sits on the source line above the rows, so
-nothing else would bring rows grown past its bottom into view."
-  (let* ((window (cera-frame--field-window field))
-         (frame (cera-frame--field-frame field))
-         (line (window-default-line-height window))
-         (overflow (and (frame-visible-p frame)
-                        (- (+ (cdr (frame-position frame)) (frame-pixel-height frame))
-                           (nth 3 (window-inside-pixel-edges window))))))
-    (when (and overflow (> overflow 0))
+nothing else would bring rows held past its bottom into view.  It is
+scrolled a line at a time until the row closing them is shown whole,
+which holds however many of them were shown before, and never past the
+line they hang from."
+  (when (cera-frame--placement-key field)
+    (let ((window (cera-frame--field-window field))
+          (anchor (marker-position (cera-frame--field-anchor field))))
       (with-current-buffer (cera-frame--field-parent field)
-        (let ((start (save-excursion
-                       (goto-char (window-start window))
-                       (vertical-motion (ceiling overflow line) window)
-                       (point))))
-          (unless (= start (window-start window))
-            (set-window-start window start)
-            (cera-frame--place field t)))))))
+        (let ((start (window-start window))
+              (limit (save-excursion (goto-char anchor) (line-beginning-position))))
+          (when (<= start anchor)
+            (save-excursion
+              (goto-char start)
+              (while (and (< (point) limit)
+                          (not (pos-visible-in-window-p anchor window))
+                          (> (vertical-motion 1 window) 0))
+                (set-window-start window (min (point) limit))))
+            (unless (= start (window-start window))
+              (cera-frame--place field t))))))))
 
 (defun cera-frame--sync-command ()
   "Follow the input after a command written into it."
@@ -564,7 +591,6 @@ follows theirs."
   (let ((frame (cera-frame--make-frame field)))
     (setf (cera-frame--field-frame field) frame)
     (cera-frame--sync field)
-    (make-frame-visible frame)
     (select-frame-set-input-focus frame)
     (select-window (frame-root-window frame))))
 
@@ -627,6 +653,31 @@ window the field was read over, where the command meant it to go."
               (unless (eq taken child)
                 (set-window-buffer window taken)))))))))
 
+(defun cera-frame--rehost (field)
+  "Return the window FIELD's frame is laid over, or nil where none shows its buffer.
+A workspace switched away takes the window, or puts another buffer in
+it, and one switched back shows the buffer in a window made anew: the
+frame follows the buffer to the window showing it on the frame it is a
+child of."
+  (let ((window (cera-frame--field-window field))
+        (parent (cera-frame--field-parent field))
+        (frame (cera-frame--field-frame field)))
+    (if (and (window-live-p window) (eq (window-buffer window) parent))
+        window
+      (when-let* (((buffer-live-p parent))
+                  ((frame-live-p frame))
+                  (window (get-buffer-window parent (frame-parent frame))))
+        (setf (cera-frame--field-window field) window)))))
+
+(defun cera-frame--follow-windows ()
+  "Lay every field's frame over the window showing its buffer, or hide it.
+The hooks placing a frame otherwise run for its buffer's windows alone,
+and leave it standing over whatever replaced them."
+  (dolist (field cera-frame--fields)
+    (when (frame-live-p (cera-frame--field-frame field))
+      (cera-frame--rehost field)
+      (cera-frame--place field))))
+
 (defun cera-frame--return (&rest _)
   "Give the keyboard back to the field whose window was selected again.
 A key on `cera-frame-host-modifiers' left the field for the window it is
@@ -663,6 +714,7 @@ redisplay runs this hook crashes the macOS port mid input-method switch."
         (cera--remember-locals cera-frame--parent-locals))
   (unless cera-frame--fields
     (add-hook 'window-configuration-change-hook #'cera-frame--reclaim)
+    (add-hook 'window-configuration-change-hook #'cera-frame--follow-windows 90)
     (add-hook 'window-selection-change-functions #'cera-frame--return))
   (push field cera-frame--fields)
   (setq-local cera--active (cera-frame--field-session field)
@@ -698,6 +750,7 @@ redisplay runs this hook crashes the macOS port mid input-method switch."
     (setq cera-frame--fields (delq field cera-frame--fields))
     (unless cera-frame--fields
       (remove-hook 'window-configuration-change-hook #'cera-frame--reclaim)
+      (remove-hook 'window-configuration-change-hook #'cera-frame--follow-windows)
       (remove-hook 'window-selection-change-functions #'cera-frame--return))
     (when (frame-live-p frame) (delete-frame frame t))
     (when (buffer-live-p child) (kill-buffer child))

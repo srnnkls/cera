@@ -540,6 +540,113 @@ to show is in the window the field was read over."
         (set-window-configuration layout)
         (kill-buffer shown)))))
 
+(ert-deftest cera-frame-follows-its-buffer-from-window-to-window ()
+  "The frame hides where its window stops showing the buffer, and comes back over
+the next window that shows it, as a workspace switched away and back makes."
+  (with-temp-buffer
+    (insert "alpha\nnext\n")
+    (goto-char 2)
+    (let ((cera-input-backend 'frame)
+          (parent (current-buffer))
+          (other (generate-new-buffer "other"))
+          (layout (current-window-configuration))
+          hidden window)
+      (set-window-buffer (selected-window) parent)
+      (unwind-protect
+          (cera-frame-test--reading
+              (lambda ()
+                (let ((field (buffer-local-value 'cera-frame--field parent)))
+                  (setf (cera-frame--field-frame field) (selected-frame))
+                  (cl-letf (((symbol-function 'frame-visible-p) (lambda (_) (not hidden)))
+                            ((symbol-function 'make-frame-invisible)
+                             (lambda (&rest _) (setq hidden t)))
+                            ((symbol-function 'make-frame-visible)
+                             (lambda (&rest _) (setq hidden nil)))
+                            ((symbol-function 'set-frame-position) #'ignore)
+                            ((symbol-function 'cera-frame--taken-p) #'ignore))
+                    (unwind-protect
+                        (progn
+                          (should (memq #'cera-frame--follow-windows
+                                        (default-value
+                                         'window-configuration-change-hook)))
+                          (set-window-buffer (selected-window) other)
+                          (cera-frame--follow-windows)
+                          (should hidden)
+                          (setq window (split-window))
+                          (set-window-buffer window parent)
+                          (cera-frame--follow-windows)
+                          (should (eq (cera-frame--field-window field) window)))
+                      (setf (cera-frame--field-frame field) nil))))
+                (cera-accept))
+            (cera-read nil "note"))
+        (set-window-configuration layout)
+        (kill-buffer other))
+      (should-not (memq #'cera-frame--follow-windows
+                        (default-value 'window-configuration-change-hook))))))
+
+(ert-deftest cera-frame-scrolls-rows-held-past-the-window-into-it ()
+  "Rows held wholly below the window's last line are scrolled up into it.
+The frame cannot be placed over rows the window does not show, and is
+not put up anywhere else meanwhile."
+  (with-temp-buffer
+    (dotimes (index 30) (insert (format "line %d\n" index)))
+    (goto-char (point-min))
+    (forward-line 20)
+    (let ((cera-input-backend 'frame)
+          (parent (current-buffer))
+          (layout (current-window-configuration))
+          (hidden t)
+          (shown-at nil)
+          (needed (save-excursion (goto-char (point-min)) (forward-line 3) (point))))
+      (set-window-buffer (selected-window) parent)
+      (set-window-start (selected-window) (point-min))
+      (unwind-protect
+          (cl-letf (((symbol-function 'frame-visible-p) (lambda (_) (not hidden)))
+                    ((symbol-function 'make-frame-invisible)
+                     (lambda (&rest _) (setq hidden t)))
+                    ((symbol-function 'make-frame-visible)
+                     (lambda (&rest _)
+                       (setq hidden nil
+                             shown-at (window-start (selected-window)))))
+                    ((symbol-function 'set-frame-position) #'ignore)
+                    ((symbol-function 'pos-visible-in-window-p)
+                     (lambda (_position window &optional _partially)
+                       (and (>= (window-start window) needed) '(0 100)))))
+            (cera-frame-test--reading
+                (lambda ()
+                  (let ((field (buffer-local-value 'cera-frame--field parent)))
+                    (setf (cera-frame--field-frame field) (selected-frame))
+                    (unwind-protect
+                        (progn
+                          (cera-frame--place field t)
+                          (should hidden)
+                          (cera-frame--keep-in-window field)
+                          (should (= (window-start (selected-window)) needed))
+                          (should-not hidden)
+                          (should (= shown-at needed)))
+                      (setf (cera-frame--field-frame field) nil)))
+                  (cera-accept))
+              (cera-read nil "note")))
+        (set-window-configuration layout)))))
+
+(ert-deftest cera-frame-is-put-up-only-where-it-is-placed ()
+  "Showing the frame leaves its visibility to where it is placed."
+  (with-temp-buffer
+    (insert "alpha\nnext\n")
+    (goto-char 2)
+    (let ((cera-input-backend 'frame)
+          (parent (current-buffer))
+          (put-up nil))
+      (set-window-buffer (selected-window) parent)
+      (cl-letf (((symbol-function 'cera-frame--make-frame) (lambda (_) (selected-frame)))
+                ((symbol-function 'cera-frame--sync) #'ignore)
+                ((symbol-function 'make-frame-visible) (lambda (&rest _) (setq put-up t)))
+                ((symbol-function 'select-frame-set-input-focus) #'ignore))
+        (let ((field (cera-frame--make-field :parent parent
+                                             :window (selected-window))))
+          (cera-frame--show field)
+          (should-not put-up))))))
+
 (defvar cera-frame-test--focused nil
   "The frames the keyboard was given to, newest first, while a key was routed.")
 
