@@ -482,6 +482,14 @@ them rather than changing the faces themselves."
                     (+ (cera--indent) (cera--pane-width pane))
                     (- (cera--pane-width pane) cera-bracket-width)))))))))
 
+(defun cera--wrap-decoration (pane &optional aligned)
+  "Return PANE's decoration for the rows a wrapped line goes on to.
+The display measures an aligning space on such a row from the start of
+the line it continues, which is past the column it aligns to, so the
+bracket is held off by plain columns instead."
+  (let ((cera--plain-columns t))
+    (cera--pane-decoration pane 'middle aligned)))
+
 (defvar cera-input-fontifier)
 
 (defun cera--padded (decoration face)
@@ -514,9 +522,12 @@ A fixed number of overlays per window covers any length of input."
            (continued (and bracket (cera--padded
                                     (cera--pane-decoration pane 'middle aligned)
                                     body)))
+           (wrapped (and bracket (cera--padded
+                                  (cera--wrap-decoration pane aligned)
+                                  body)))
            (face (and (not cera-input-fontifier) body)))
       (cera--overlay session begin end 'face face
-                     'line-prefix continued 'wrap-prefix continued
+                     'line-prefix continued 'wrap-prefix wrapped
                      'display-line-numbers-disable
                      (eq (cera-pane-kind pane) 'input))
       (when (and cera-input-fontifier (eq (cera-pane-kind pane) 'input))
@@ -802,9 +813,9 @@ Panes aligned to the input measure its column by this, not by
                              (heads (and (= (point) start)
                                          (cera--heads-the-buffer-p pending start))))
                         (when heads (setq opening decoration))
-                        (let ((wrap (cera--pane-decoration
-                                     pane 'middle (cera--prefix-text
-                                                   (get-char-property (point) 'wrap-prefix)))))
+                        (let ((wrap (cera--wrap-decoration
+                                     pane (cera--prefix-text
+                                           (get-char-property (point) 'wrap-prefix)))))
                           (cera--overlay session (point) (1+ (point))
                                          'line-prefix (if heads "" decoration)
                                          'wrap-prefix wrap)
