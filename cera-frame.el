@@ -654,11 +654,11 @@ window the field was read over, where the command meant it to go."
                 (set-window-buffer window taken)))))))))
 
 (defun cera-frame--rehost (field)
-  "Return the window FIELD's frame is laid over, or nil where none shows its buffer.
-A workspace switched away takes the window, or puts another buffer in
-it, and one switched back shows the buffer in a window made anew: the
-frame follows the buffer to the window showing it on the frame it is a
-child of."
+  "Return the window FIELD's frame is laid over.
+Nil comes back where no window shows its buffer.  A workspace
+switched away takes the window, or puts another buffer in it, and one
+switched back shows the buffer in a window made anew: the frame follows
+the buffer to the window showing it on the frame it is a child of."
   (let ((window (cera-frame--field-window field))
         (parent (cera-frame--field-parent field))
         (frame (cera-frame--field-frame field)))
