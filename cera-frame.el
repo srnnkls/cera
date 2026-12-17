@@ -59,6 +59,14 @@ the workspace's buffers over the input.  The default carries the flag
   :type '(alist :key-type symbol :value-type sexp)
   :group 'cera)
 
+(defcustom cera-slide-over-width 0.5
+  "Fraction of the window's body width a slide-over covers.
+`cera-slide-over' lays its frame over this part of the window's body,
+measured from the right edge, and leaves the rest of the body visible
+to its left."
+  :type '(number :tag "Fraction of the body width")
+  :group 'cera)
+
 (defun cera-frame--fringes (window)
   "Return the pixels of WINDOW's left and right fringes, as a list.
 The child frame takes the same, so that its text area is the window's:
@@ -821,6 +829,19 @@ field is read in the buffer instead."
             (when-let* ((range (cera-pane-bounds pane)))
               (set-marker (car range) nil)
               (set-marker (cdr range) nil))))))))
+
+;;;###autoload
+(defun cera-slide-over (buffer window keep-line on-close)
+  "Show BUFFER in a child frame slid over the right part of WINDOW's body.
+The frame covers the right `cera-slide-over-width' of the body at its
+full height, and WINDOW scrolls so that line KEEP-LINE of its buffer
+stays visible to the left of the frame.  The frame is made with the
+parameters, background and fringes of the frames fields are read in.
+It closes on \\`q' or \\`C-g' in BUFFER, or when focus returns to
+WINDOW's frame, and then calls ON-CLOSE with no arguments.  Return the
+child frame."
+  (ignore buffer window keep-line on-close)
+  (error "Not implemented"))
 
 (provide 'cera-frame)
 ;;; cera-frame.el ends here
