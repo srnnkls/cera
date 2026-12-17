@@ -1009,7 +1009,8 @@ a slide-over."
                 :buffer buffer :window window :parent (window-frame window)
                 :on-close on-close)))
     (cera-frame--keep-line window keep-line
-                           (nth 2 (cera-frame--slide-edges window)))
+                           (+ (nth 2 (cera-frame--slide-edges window))
+                              (car (cera-frame--fringes window))))
     (cera-frame--slide-show slide)
     (with-current-buffer buffer
       (setf (cera-frame--slide-bindings slide)

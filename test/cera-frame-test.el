@@ -864,6 +864,36 @@ never taken past the left edge."
       (set-window-buffer (selected-window) shown)
       (kill-buffer code))))
 
+(ert-deftest cera-slide-over-keeps-the-line-left-of-the-frame-s-fringe ()
+  "The kept line's last character ends left of the frame's left fringe."
+  (let ((code (generate-new-buffer "code"))
+        (thread (generate-new-buffer "thread"))
+        (window (selected-window))
+        (shown (window-buffer (selected-window)))
+        (cera-slide-over-width 0.5))
+    (unwind-protect
+        (progn
+          (with-current-buffer code
+            (setq-local truncate-lines t)
+            (insert "    " (make-string 46 ?x) "\n"))
+          (set-window-buffer window code)
+          (set-window-hscroll window 0)
+          (cera-frame-test--sliding
+            (cl-letf (((symbol-function 'window-inside-pixel-edges)
+                       (lambda (&optional _) '(0 0 800 600)))
+                      ((symbol-function 'window-body-width)
+                       (lambda (&optional _ pixelwise) (if pixelwise 800 100)))
+                      ((symbol-function 'frame-char-width) (lambda (&optional _) 8))
+                      ((symbol-function 'cera-frame--fringes) (lambda (_) '(8 0))))
+              (cera-slide-over thread window 1 #'ignore)
+              (should (<= (* (- 50 (window-hscroll window)) 8)
+                          (car (cera-frame--slide-edges window))))
+              (with-current-buffer thread (cera-frame--slide-quit)))))
+      (set-window-hscroll window 0)
+      (set-window-buffer window shown)
+      (kill-buffer code)
+      (kill-buffer thread))))
+
 (defvar cera-frame-test--deleted nil
   "The frames a slide-over test deleted, newest first.")
 
