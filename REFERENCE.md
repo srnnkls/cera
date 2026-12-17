@@ -16,6 +16,7 @@ they fit together, read [GUIDE.md](GUIDE.md).
 - [Faces](#faces)
 - [Keymap and mode](#keymap-and-mode)
 - [Child-frame backend](#child-frame-backend)
+- [Slide-over](#slide-over)
 - [Corfu integration](#corfu-integration)
 - [Evil integration](#evil-integration)
 
@@ -24,7 +25,7 @@ they fit together, read [GUIDE.md](GUIDE.md).
 | File | Feature | Requires | Holds |
 | --- | --- | --- | --- |
 | `cera.el` | `cera` | Emacs 29.1 | the field, panes, shown panes, completion and the buffer backend |
-| `cera-frame.el` | `cera-frame` | `cera` | the frame backend; autoloaded through `cera-frame-read-stack` |
+| `cera-frame.el` | `cera-frame` | `cera` | the frame backend and the slide-over; autoloaded through `cera-frame-read-stack` and `cera-slide-over` |
 | `corfu-cera.el` | `corfu-cera` | `cera`, Corfu 1.0 | the Corfu integration; takes effect when loaded |
 | `evil-cera.el` | `evil-cera` | `cera`, Evil 1.14.0 | the Evil integration; takes effect when loaded |
 
@@ -322,6 +323,37 @@ in the buffer instead. [GUIDE.md](GUIDE.md#the-child-frame-backend) describes th
 The input's buffer takes these values from the buffer the field is opened for:
 `cera-input-prefix`, `cera-input-prefix-width`, `cera-indent`, `cera-completion-space`,
 `cera-completion-function`, `cera-input-fontifier` and `cera-borrowed-locals`.
+
+## Slide-over
+
+`cera-frame.el`, autoloaded.
+
+```elisp
+(cera-slide-over BUFFER WINDOW KEEP-LINE ON-CLOSE)
+```
+
+Shows BUFFER in a child frame of WINDOW's frame, laid over the right `cera-slide-over-width` of
+WINDOW's body at the body's full height, and gives it the keyboard. The frame takes the parameters,
+background and fringes of the child frame a field is read in, `cera-frame-parameters` included.
+Returns the child frame.
+
+WINDOW scrolls so that line KEEP-LINE of its buffer stays in view. Where WINDOW truncates its lines,
+it also scrolls horizontally by the least amount that keeps the line's text left of the frame, or
+shows the text from its indentation where the text is wider than the room left. WINDOW's point
+moves to that indentation when the line was out of view or the horizontal scroll changed.
+
+While the frame is open, `q` and `C-g` in BUFFER close it, above BUFFER's own keymaps and Evil's.
+It also closes when a window of WINDOW's frame other than the minibuffer is selected again, by
+keyboard, mouse or window-system focus, and when BUFFER is killed. Closing deletes the frame, puts
+BUFFER's keymaps back, returns the keyboard to WINDOW where the frame still had it, and calls
+ON-CLOSE with no arguments. BUFFER is left alive.
+
+Signals `user-error` where WINDOW's frame is not on a graphic display, so the caller can show
+BUFFER another way, and where BUFFER is already shown in a slide-over.
+
+| Name | Kind | Default | Meaning |
+| --- | --- | --- | --- |
+| `cera-slide-over-width` | option | 0.5 | fraction of the window's body width the slide-over covers, from the right edge; clamped to 0 through 1 |
 
 ## Corfu integration
 

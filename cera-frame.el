@@ -281,24 +281,34 @@ one the frame is made with."
      (no-accept-focus . nil)
      (no-focus-on-map . nil))))
 
-(defun cera-frame--make-frame (field)
-  "Create the child frame FIELD's input is written in, still invisible.
-The frame hooks are held off: a workspace manager would take the frame
-for a new workspace and put its own buffer in it."
-  (let* ((window (cera-frame--field-window field))
-         (parent (window-frame window))
-         (background (cera-frame--background (cera-frame--field-parent field)))
+(defun cera-frame--make-child (window buffer background)
+  "Create a child frame over WINDOW showing BUFFER on BACKGROUND, still invisible.
+It is a child of WINDOW's frame and takes WINDOW's fringes.  The frame
+hooks are held off: a workspace manager would take the frame for a new
+workspace and put its own buffer in it."
+  (let* ((parent (window-frame window))
          (before-make-frame-hook nil)
          (after-make-frame-functions nil)
          (frame (make-frame (cera-frame--parameters
                              parent background (cera-frame--fringes window)))))
     (set-face-background 'fringe (face-background 'fringe parent t) frame)
     (let ((view (frame-root-window frame)))
-      (set-window-buffer view (cera-frame--field-child field))
+      (set-window-buffer view buffer)
       (set-window-dedicated-p view 'cera)
       (set-window-parameter view 'mode-line-format 'none)
       (set-window-parameter view 'header-line-format 'none))
     frame))
+
+(defun cera-frame--make-frame (field)
+  "Create the child frame FIELD's input is written in, still invisible."
+  (cera-frame--make-child (cera-frame--field-window field)
+                          (cera-frame--field-child field)
+                          (cera-frame--background (cera-frame--field-parent field))))
+
+(defun cera-frame--focus (frame)
+  "Give the keyboard to FRAME and select the one window it holds."
+  (select-frame-set-input-focus frame)
+  (select-window (frame-root-window frame)))
 
 (defun cera-frame--content-height (field)
   "Return the pixels FIELD's input takes in its child frame, room and all.
@@ -599,8 +609,7 @@ follows theirs."
   (let ((frame (cera-frame--make-frame field)))
     (setf (cera-frame--field-frame field) frame)
     (cera-frame--sync field)
-    (select-frame-set-input-focus frame)
-    (select-window (frame-root-window frame))))
+    (cera-frame--focus frame)))
 
 (defun cera-frame--start (field session)
   "Draw SESSION's input as the parent would and raise FIELD's frame over it.
@@ -704,8 +713,7 @@ redisplay runs this hook crashes the macOS port mid input-method switch."
               ((frame-live-p frame))
               (child (cera-frame--field-child field))
               ((buffer-local-value 'cera--active child)))
-    (select-frame-set-input-focus frame)
-    (select-window (frame-root-window frame))))
+    (cera-frame--focus frame)))
 
 (defconst cera-frame--parent-locals
   '(cera--active cera--field-buffer cera-frame--field
@@ -830,6 +838,142 @@ field is read in the buffer instead."
               (set-marker (car range) nil)
               (set-marker (cdr range) nil))))))))
 
+;;;; Slide-over
+
+(cl-defstruct (cera-frame--slide (:constructor cera-frame--make-slide))
+  "BUFFER shown in FRAME, a child of PARENT laid over the right of WINDOW.
+ON-CLOSE is called once FRAME is gone, and BINDINGS are what BUFFER had
+before the slide-over borrowed its settings."
+  buffer window parent frame on-close bindings)
+
+(defvar-local cera-frame--slide nil
+  "The slide-over showing this buffer, or nil.")
+
+(defvar cera-frame--slides nil
+  "The slide-overs open now, newest first.")
+
+(defvar-keymap cera-frame--slide-map
+  :doc "Keys closing the slide-over its buffer is shown in."
+  "q" #'cera-frame--slide-quit
+  "C-g" #'cera-frame--slide-quit)
+
+(defvar cera-frame--slide-map-alist
+  `((cera-frame--slide . ,cera-frame--slide-map))
+  "The slide-over's keys, above the buffer's own maps and Evil's.")
+
+(defun cera-frame--slide-edges (window)
+  "Return the frame position and text size of a slide-over on WINDOW, as a list.
+The list holds the left and top pixels in WINDOW's frame and the width
+and height of the frame's text area: the right `cera-slide-over-width'
+of WINDOW's body at its full height.  The frame's fringes are WINDOW's,
+the left one standing in the body and the right one over WINDOW's own."
+  (pcase-let* ((`(,left ,top ,right ,bottom) (window-inside-pixel-edges window))
+               (width (round (* (min 1 (max 0 cera-slide-over-width))
+                                (- right left)))))
+    (list (- right width (car (cera-frame--fringes window)))
+          top width (- bottom top))))
+
+(defun cera-frame--slide-hscroll (hscroll indent end room)
+  "Return the horizontal scroll showing a line's text in ROOM columns.
+The text runs from column INDENT to column END and HSCROLL is the
+scroll now.  The least change showing the whole text is taken, and
+where it is wider than ROOM, its start."
+  (max 0 (min indent (max hscroll (- end room)))))
+
+(defun cera-frame--keep-line (window keep-line covered)
+  "Scroll WINDOW so line KEEP-LINE stays left of the COVERED pixels at its right.
+A line wider than the room left is scrolled horizontally where WINDOW
+truncates its lines; one that wraps runs on under the cover.  WINDOW's
+point moves to the line's indentation where the line is out of view or
+the scroll changes, which keeps redisplay from scrolling it back."
+  (pcase-let* ((buffer (window-buffer window))
+               (`(,position ,indent ,end)
+                (with-current-buffer buffer
+                  (save-excursion
+                    (goto-char (point-min))
+                    (forward-line (1- keep-line))
+                    (back-to-indentation)
+                    (list (point) (current-column)
+                          (progn (end-of-line) (current-column))))))
+               (gutter (with-selected-window window
+                         (if (bound-and-true-p display-line-numbers)
+                             (line-number-display-width t)
+                           0)))
+               (room (/ (- (window-body-width window t) covered gutter)
+                        (frame-char-width (window-frame window))))
+               (hscroll (window-hscroll window))
+               (scroll (if (or (buffer-local-value 'truncate-lines buffer)
+                               (truncated-partial-width-window-p window)
+                               (> hscroll 0))
+                           (cera-frame--slide-hscroll hscroll indent end room)
+                         hscroll)))
+    (unless (= scroll hscroll)
+      (set-window-hscroll window scroll))
+    (unless (and (= scroll hscroll) (pos-visible-in-window-p position window))
+      (set-window-point window position))))
+
+(defun cera-frame--slide-show (slide)
+  "Lay SLIDE's frame over the right of its window and give it the keyboard."
+  (let* ((window (cera-frame--slide-window slide))
+         (frame (cera-frame--make-child
+                 window (cera-frame--slide-buffer slide)
+                 (cera-frame--background (window-buffer window)))))
+    (setf (cera-frame--slide-frame slide) frame)
+    (pcase-let ((`(,x ,y ,width ,height) (cera-frame--slide-edges window)))
+      (set-frame-size frame width height t)
+      (set-frame-position frame x y))
+    (make-frame-visible frame)
+    (cera-frame--focus frame)))
+
+(defun cera-frame--slide-close (slide)
+  "Take SLIDE's frame down, put its buffer's settings back and call its ON-CLOSE.
+The keyboard goes back to the window the frame was laid over where the
+frame still had it.  The buffer is left alive."
+  (when (memq slide cera-frame--slides)
+    (setq cera-frame--slides (delq slide cera-frame--slides))
+    (unless cera-frame--slides
+      (remove-hook 'window-selection-change-functions #'cera-frame--slide-return)
+      (remove-function after-focus-change-function #'cera-frame--slide-return))
+    (let ((buffer (cera-frame--slide-buffer slide))
+          (window (cera-frame--slide-window slide))
+          (frame (cera-frame--slide-frame slide)))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (remove-hook 'kill-buffer-hook #'cera-frame--slide-quit t)
+          (cera--restore-bindings (cera-frame--slide-bindings slide))))
+      (when (and (eq (selected-frame) frame) (window-live-p window))
+        (select-frame-set-input-focus (window-frame window))
+        (select-window window))
+      (when (frame-live-p frame) (delete-frame frame t))
+      (when-let* ((on-close (cera-frame--slide-on-close slide)))
+        (funcall on-close)))))
+
+(defun cera-frame--slide-quit ()
+  "Close the slide-over showing this buffer."
+  (interactive)
+  (when cera-frame--slide
+    (cera-frame--slide-close cera-frame--slide)))
+
+(defun cera-frame--slide-left-p (slide)
+  "Return non-nil when SLIDE's frame is gone or its parent has the keyboard again.
+The minibuffer, which a command in the frame reads on the parent, does
+not count."
+  (or (not (frame-live-p (cera-frame--slide-frame slide)))
+      (and (eq (selected-frame) (cera-frame--slide-parent slide))
+           (not (window-minibuffer-p (selected-window))))))
+
+(defun cera-frame--slide-close-left ()
+  "Close every slide-over whose parent frame has the keyboard again."
+  (dolist (slide (copy-sequence cera-frame--slides))
+    (when (cera-frame--slide-left-p slide)
+      (cera-frame--slide-close slide))))
+
+(defun cera-frame--slide-return (&rest _)
+  "Close the slide-overs the keyboard left, from a timer.
+Deleting a frame while redisplay runs the selection hooks is what the
+macOS port crashes in, as raising one is."
+  (run-at-time 0 nil #'cera-frame--slide-close-left))
+
 ;;;###autoload
 (defun cera-slide-over (buffer window keep-line on-close)
   "Show BUFFER in a child frame slid over the right part of WINDOW's body.
@@ -838,10 +982,32 @@ full height, and WINDOW scrolls so that line KEEP-LINE of its buffer
 stays visible to the left of the frame.  The frame is made with the
 parameters, background and fringes of the frames fields are read in.
 It closes on \\`q' or \\`C-g' in BUFFER, or when focus returns to
-WINDOW's frame, and then calls ON-CLOSE with no arguments.  Return the
-child frame."
-  (ignore buffer window keep-line on-close)
-  (error "Not implemented"))
+WINDOW's frame, and then calls ON-CLOSE with no arguments; BUFFER is
+left alive.  Return the child frame.  Signal a `user-error' where
+WINDOW's frame cannot hold a child frame, or BUFFER is already shown in
+a slide-over."
+  (unless (display-graphic-p (window-frame window))
+    (user-error "A slide-over needs a graphic display"))
+  (when (buffer-local-value 'cera-frame--slide buffer)
+    (user-error "%s is already in a slide-over" (buffer-name buffer)))
+  (let ((slide (cera-frame--make-slide
+                :buffer buffer :window window :parent (window-frame window)
+                :on-close on-close)))
+    (cera-frame--keep-line window keep-line
+                           (nth 2 (cera-frame--slide-edges window)))
+    (cera-frame--slide-show slide)
+    (with-current-buffer buffer
+      (setf (cera-frame--slide-bindings slide)
+            (cera--remember-locals '(cera-frame--slide emulation-mode-map-alists)))
+      (setq-local cera-frame--slide slide
+                  emulation-mode-map-alists
+                  (cons 'cera-frame--slide-map-alist emulation-mode-map-alists))
+      (add-hook 'kill-buffer-hook #'cera-frame--slide-quit nil t))
+    (unless cera-frame--slides
+      (add-hook 'window-selection-change-functions #'cera-frame--slide-return)
+      (add-function :after after-focus-change-function #'cera-frame--slide-return))
+    (push slide cera-frame--slides)
+    (cera-frame--slide-frame slide)))
 
 (provide 'cera-frame)
 ;;; cera-frame.el ends here

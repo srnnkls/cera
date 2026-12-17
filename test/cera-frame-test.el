@@ -814,5 +814,162 @@ A pane of the document and one hidden empty take no part in it."
       (setf (cera-frame--field-under field) nil)
       (should (= (cera-frame--stacked-reach field 200) 5)))))
 
+(ert-deftest cera-slide-over-needs-a-graphic-display ()
+  "On a terminal frame the slide-over is refused, so the caller can fall back."
+  (with-temp-buffer
+    (let (closed)
+      (cl-letf (((symbol-function 'display-graphic-p) #'ignore))
+        (should-error (cera-slide-over (current-buffer) (selected-window) 1
+                                       (lambda () (setq closed t)))
+                      :type 'user-error))
+      (should-not closed)
+      (should-not cera-frame--slide)
+      (should-not cera-frame--slides))))
+
+(ert-deftest cera-slide-over-covers-the-right-of-the-body-at-full-height ()
+  "The frame's text area is the right fraction of the body, top to bottom.
+Its fringes are the window's, the left one standing in the body."
+  (pcase-let* ((window (selected-window))
+               (`(,left ,top ,right ,bottom) (window-inside-pixel-edges window))
+               (cera-slide-over-width 0.5))
+    (cl-letf (((symbol-function 'cera-frame--fringes) (lambda (_) '(8 8))))
+      (pcase-let ((`(,x ,y ,width ,height) (cera-frame--slide-edges window)))
+        (should (= width (round (* 0.5 (- right left)))))
+        (should (= (+ x 8 width) right))
+        (should (= y top))
+        (should (= height (- bottom top)))))))
+
+(ert-deftest cera-slide-over-keeps-the-line-s-text-left-of-the-frame ()
+  "The window scrolls no further than it must to show the line's text uncovered.
+Text wider than the room left shows from its start, and the scroll is
+never taken past the left edge."
+  (should (= (cera-frame--slide-hscroll 0 4 30 40) 0))
+  (should (= (cera-frame--slide-hscroll 0 4 50 40) 4))
+  (should (= (cera-frame--slide-hscroll 0 20 50 40) 10))
+  (should (= (cera-frame--slide-hscroll 30 20 50 40) 20))
+  (should (= (cera-frame--slide-hscroll 5 0 10 40) 0)))
+
+(ert-deftest cera-slide-over-moves-the-window-to-a-line-out-of-view ()
+  "A line out of the window's view brings the window's point to its text."
+  (let ((code (generate-new-buffer "code"))
+        (shown (window-buffer (selected-window))))
+    (unwind-protect
+        (progn
+          (with-current-buffer code (insert "alpha\n  beta\n"))
+          (set-window-buffer (selected-window) code)
+          (set-window-point (selected-window) 1)
+          (cl-letf (((symbol-function 'pos-visible-in-window-p) #'ignore))
+            (cera-frame--keep-line (selected-window) 2 0))
+          (should (= (window-point (selected-window)) 9)))
+      (set-window-buffer (selected-window) shown)
+      (kill-buffer code))))
+
+(defvar cera-frame-test--deleted nil
+  "The frames a slide-over test deleted, newest first.")
+
+(defmacro cera-frame-test--sliding (&rest body)
+  "Run BODY on a graphic display stand-in, the slide-over's frame `child-frame'.
+The frame is never made, deleting it is recorded in
+`cera-frame-test--deleted', and timers run at once."
+  (declare (indent 0) (debug (body)))
+  `(let ((cera-frame-test--deleted nil))
+     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+               ((symbol-function 'cera-frame--slide-show)
+                (lambda (slide) (setf (cera-frame--slide-frame slide) 'child-frame)))
+               ((symbol-function 'frame-live-p)
+                (lambda (frame)
+                  (if (eq frame 'child-frame)
+                      (not cera-frame-test--deleted)
+                    (framep frame))))
+               ((symbol-function 'delete-frame)
+                (lambda (frame &rest _) (push frame cera-frame-test--deleted)))
+               ((symbol-function 'run-at-time)
+                (lambda (_time _repeat function &rest args) (apply function args))))
+       ,@body)))
+
+(defun cera-frame-test--slide (closer)
+  "Slide a buffer over the selected window, close it by CLOSER and report.
+CLOSER is called in the slid-over buffer.  The answer is a plist of
+what was seen while the slide-over was open and once it closed."
+  (let ((code (generate-new-buffer "code"))
+        (thread (generate-new-buffer "thread"))
+        (shown (window-buffer (selected-window)))
+        (closed 0)
+        open after)
+    (unwind-protect
+        (progn
+          (with-current-buffer code (insert "alpha\nbeta\n"))
+          (set-window-buffer (selected-window) code)
+          (cera-frame-test--sliding
+            (let ((frame (cera-slide-over thread (selected-window) 2
+                                          (lambda () (cl-incf closed)))))
+              (with-current-buffer thread
+                (setq open (list :frame frame
+                                 :q (key-binding "q")
+                                 :c-g (key-binding (kbd "C-g"))
+                                 :hooked (memq #'cera-frame--slide-return
+                                               window-selection-change-functions)))
+                (funcall closer)
+                (setq after (list :closed closed
+                                  :live (buffer-live-p thread)
+                                  :slide cera-frame--slide
+                                  :q (key-binding "q")
+                                  :deleted cera-frame-test--deleted
+                                  :slides cera-frame--slides
+                                  :hooked (memq #'cera-frame--slide-return
+                                                window-selection-change-functions)))))))
+      (set-window-buffer (selected-window) shown)
+      (kill-buffer code)
+      (kill-buffer thread))
+    (list :open open :after after)))
+
+(ert-deftest cera-slide-over-closes-on-its-keys ()
+  "The slide-over binds q and C-g to close it in its buffer while it is open.
+Closing deletes the frame, calls ON-CLOSE once and leaves the buffer
+alive with its own keys back."
+  (dolist (key '("q" "C-g"))
+    (let* ((report (cera-frame-test--slide
+                    (lambda () (call-interactively (key-binding (kbd key))))))
+           (open (plist-get report :open))
+           (after (plist-get report :after)))
+      (should (eq (plist-get open :frame) 'child-frame))
+      (should (eq (plist-get open :q) #'cera-frame--slide-quit))
+      (should (eq (plist-get open :c-g) #'cera-frame--slide-quit))
+      (should (plist-get open :hooked))
+      (should (= (plist-get after :closed) 1))
+      (should (plist-get after :live))
+      (should-not (plist-get after :slide))
+      (should-not (eq (plist-get after :q) #'cera-frame--slide-quit))
+      (should (equal (plist-get after :deleted) '(child-frame)))
+      (should-not (plist-get after :slides))
+      (should-not (plist-get after :hooked)))))
+
+(ert-deftest cera-slide-over-closes-when-its-parent-is-selected-again ()
+  "Selecting a window of the parent frame closes the slide-over.
+The minibuffer, read on the parent for a command in the frame, does not."
+  (let* ((report
+          (cera-frame-test--slide
+           (lambda ()
+             (cl-letf (((symbol-function 'window-minibuffer-p) (lambda (&rest _) t)))
+               (cera-frame--slide-return (selected-frame)))
+             (should cera-frame--slide)
+             (cera-frame--slide-return (selected-frame)))))
+         (after (plist-get report :after)))
+    (should (= (plist-get after :closed) 1))
+    (should (plist-get after :live))
+    (should (equal (plist-get after :deleted) '(child-frame)))
+    (should-not (plist-get after :slides))))
+
+(ert-deftest cera-slide-over-closes-when-its-buffer-is-killed ()
+  "Killing the buffer shown takes the frame down and calls ON-CLOSE."
+  (let ((thread (generate-new-buffer "thread"))
+        (closed 0))
+    (cera-frame-test--sliding
+      (cera-slide-over thread (selected-window) 1 (lambda () (cl-incf closed)))
+      (kill-buffer thread)
+      (should (= closed 1))
+      (should (equal cera-frame-test--deleted '(child-frame)))
+      (should-not cera-frame--slides))))
+
 (provide 'cera-frame-test)
 ;;; cera-frame-test.el ends here
