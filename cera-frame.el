@@ -912,6 +912,14 @@ the scroll changes, which keeps redisplay from scrolling it back."
     (unless (and (= scroll hscroll) (pos-visible-in-window-p position window))
       (set-window-point window position))))
 
+(defun cera-frame--slide-place (slide)
+  "Lay SLIDE's frame over the right of its window as the window is now."
+  (let ((frame (cera-frame--slide-frame slide)))
+    (pcase-let ((`(,x ,y ,width ,height)
+                 (cera-frame--slide-edges (cera-frame--slide-window slide))))
+      (set-frame-size frame width height t)
+      (set-frame-position frame x y))))
+
 (defun cera-frame--slide-show (slide)
   "Lay SLIDE's frame over the right of its window and give it the keyboard."
   (let* ((window (cera-frame--slide-window slide))
@@ -919,11 +927,16 @@ the scroll changes, which keeps redisplay from scrolling it back."
                  window (cera-frame--slide-buffer slide)
                  (cera-frame--background (window-buffer window)))))
     (setf (cera-frame--slide-frame slide) frame)
-    (pcase-let ((`(,x ,y ,width ,height) (cera-frame--slide-edges window)))
-      (set-frame-size frame width height t)
-      (set-frame-position frame x y))
+    (cera-frame--slide-place slide)
     (make-frame-visible frame)
     (cera-frame--focus frame)))
+
+(defun cera-frame--slide-relayout (&rest _)
+  "Lay every slide-over whose window and frame are live over its window again."
+  (dolist (slide cera-frame--slides)
+    (when (and (window-live-p (cera-frame--slide-window slide))
+               (frame-live-p (cera-frame--slide-frame slide)))
+      (cera-frame--slide-place slide))))
 
 (defun cera-frame--slide-close (slide)
   "Take SLIDE's frame down, put its buffer's settings back and call its ON-CLOSE.
@@ -933,6 +946,7 @@ frame still had it.  The buffer is left alive."
     (setq cera-frame--slides (delq slide cera-frame--slides))
     (unless cera-frame--slides
       (remove-hook 'window-selection-change-functions #'cera-frame--slide-return)
+      (remove-hook 'window-size-change-functions #'cera-frame--slide-relayout)
       (remove-function after-focus-change-function #'cera-frame--slide-return))
     (let ((buffer (cera-frame--slide-buffer slide))
           (window (cera-frame--slide-window slide))
@@ -978,8 +992,9 @@ macOS port crashes in, as raising one is."
 (defun cera-slide-over (buffer window keep-line on-close)
   "Show BUFFER in a child frame slid over the right part of WINDOW's body.
 The frame covers the right `cera-slide-over-width' of the body at its
-full height, and WINDOW scrolls so that line KEEP-LINE of its buffer
-stays visible to the left of the frame.  The frame is made with the
+full height, laid over it again whenever WINDOW's size changes, and
+WINDOW scrolls so that line KEEP-LINE of its buffer stays visible to
+the left of the frame.  The frame is made with the
 parameters, background and fringes of the frames fields are read in.
 It closes on \\`q' or \\`C-g' in BUFFER, or when focus returns to
 WINDOW's frame, and then calls ON-CLOSE with no arguments; BUFFER is
@@ -1005,6 +1020,7 @@ a slide-over."
       (add-hook 'kill-buffer-hook #'cera-frame--slide-quit nil t))
     (unless cera-frame--slides
       (add-hook 'window-selection-change-functions #'cera-frame--slide-return)
+      (add-hook 'window-size-change-functions #'cera-frame--slide-relayout)
       (add-function :after after-focus-change-function #'cera-frame--slide-return))
     (push slide cera-frame--slides)
     (cera-frame--slide-frame slide)))

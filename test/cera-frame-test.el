@@ -971,5 +971,33 @@ The minibuffer, read on the parent for a command in the frame, does not."
       (should (equal cera-frame-test--deleted '(child-frame)))
       (should-not cera-frame--slides))))
 
+(ert-deftest cera-slide-over-follows-its-window-s-size ()
+  "A change of the window's size lays the frame over the window again.
+The hook doing it goes with the last slide-over."
+  (let ((thread (generate-new-buffer "thread"))
+        (edges '(0 0 800 600))
+        (cera-slide-over-width 0.5)
+        laid)
+    (unwind-protect
+        (cera-frame-test--sliding
+          (cl-letf (((symbol-function 'window-inside-pixel-edges)
+                     (lambda (&optional _) edges))
+                    ((symbol-function 'cera-frame--fringes) (lambda (_) '(8 8)))
+                    ((symbol-function 'set-frame-size)
+                     (lambda (frame width height &optional _)
+                       (push (list :size frame width height) laid)))
+                    ((symbol-function 'set-frame-position)
+                     (lambda (frame x y) (push (list :position frame x y) laid))))
+            (cera-slide-over thread (selected-window) 1 #'ignore)
+            (setq edges '(0 0 800 400))
+            (run-hook-with-args 'window-size-change-functions (selected-frame))
+            (should (equal (reverse laid)
+                           '((:size child-frame 400 400)
+                             (:position child-frame 392 0))))
+            (with-current-buffer thread (cera-frame--slide-quit))
+            (should-not (memq #'cera-frame--slide-relayout
+                              window-size-change-functions))))
+      (kill-buffer thread))))
+
 (provide 'cera-frame-test)
 ;;; cera-frame-test.el ends here
