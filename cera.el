@@ -162,7 +162,7 @@ the struct is, so the text it wants a pane opened with is set here."
 
 (cl-defstruct (cera-shown (:constructor cera--make-shown) (:copier nil))
   "Read-only PANES shown in BUFFER by the line ANCHOR is on.
-They are drawn under that line, or beside it from COLUMN on.  OVERLAYS
+They are drawn below, from COLUMN, or at the right edge.  OVERLAYS
 draw them, one per window, laid out for the WIDTHS those windows had
 when they were drawn."
   buffer anchor panes overlays widths column)
@@ -1076,11 +1076,19 @@ undo and completion are not changed.  Empty TEXT hides the pane."
 (defvar-local cera--shown nil
   "Panes shown in this buffer outside a field.")
 
+(defcustom cera-pane-right-padding 2
+  "Columns to leave after a pane shown at the right edge."
+  :type 'natnum
+  :group 'cera)
+
 (defun cera-pane-show (panes position &optional column)
   "Show read-only PANES by the line POSITION is on, and return them.
 PANES are `cera-pane' descriptors with supplied text, in list order.
 Without COLUMN they are drawn under the line, the way a field draws its
-read-only panes.  With COLUMN they are drawn beside it: the first row
+read-only panes.  With COLUMN set to `right', each row ends
+`cera-pane-right-padding' columns from the window's right edge.  The
+first row moves below the source line if they would overlap.
+With an integer COLUMN they are drawn beside it: the first row
 from COLUMN on the line itself, or one space past its end when the line
 reaches further, and every row after it from COLUMN on a line of its
 own.  Each pane's INDENT and WRAP apply either way.
@@ -1167,6 +1175,23 @@ The cap counts the pane's indentation, so the text has what is left."
       (max 1 (min room (- max-width (cera-pane-indent pane))))
     room))
 
+(defun cera--beside-rows (panes room)
+  "Return the faced rows of PANES with ROOM columns available."
+  (mapcan
+   (lambda (pane)
+     (let ((indent (make-string (cera-pane-indent pane) ?\s))
+           (face (cera-pane-face pane)))
+       (mapcar (lambda (row)
+                 (concat indent
+                         (if face
+                             (propertize (copy-sequence (car row)) 'face face)
+                           (car row))))
+               (cera--pane-rows
+                (cera--pane-blocks pane)
+                (cera--capped pane (max 1 (- room (length indent))))
+                (cera-pane-wrap pane)))))
+   panes))
+
 (defun cera--beside-text (panes width column start)
   "Return PANES as rows set out from COLUMN beside a line ending at START.
 WIDTH is the columns the window shows.  The run up to the first row
@@ -1177,24 +1202,7 @@ as one past a truncated line or a wrapped line's long last row does,
 opens a line of its own under the line instead.  A window too narrow to
 leave a row room past COLUMN gets the rows unwrapped."
   (let* ((room (- width column 1))
-         (rows (mapcan
-                (lambda (pane)
-                  (let ((indent (make-string (cera-pane-indent pane) ?\s))
-                        (face (cera-pane-face pane)))
-                    (mapcar (lambda (row)
-                              (concat indent
-                                      (if face
-                                          (propertize (copy-sequence (car row))
-                                                      'face face)
-                                        (car row))))
-                            (cera--pane-rows
-                             (cera--pane-blocks pane)
-                             (cera--capped pane
-                                           (if (> room 8)
-                                               (max 1 (- room (length indent)))
-                                             most-positive-fixnum))
-                             (cera-pane-wrap pane)))))
-                panes)))
+         (rows (cera--beside-rows panes (if (> room 8) room most-positive-fixnum))))
     (when rows
       (let ((lead (max column (1+ start)))
             (body (mapconcat #'identity rows
@@ -1202,6 +1210,36 @@ leave a row room past COLUMN gets the rows unwrapped."
         (if (< (+ lead (string-width (car rows))) width)
             (concat (make-string (- lead start) ?\s) (cera--own-face body))
           (concat "\n" (cera--own-face (concat (make-string column ?\s) body))))))))
+
+(defun cera--right-text (panes width start window)
+  "Align PANES against the right edge of WINDOW, WIDTH columns wide.
+START is the column at the end of the source row.  On a graphical
+display, measure the faced text and align in pixels so proportional
+fonts and images need no conversion to character columns."
+  (let* ((pixels (and window (display-graphic-p (window-frame window))))
+         (unit (if pixels (frame-char-width (window-frame window)) 1))
+         (room (max 1 (- width cera-pane-right-padding)))
+         (rows (cera--beside-rows panes room))
+         (used (if pixels
+                   (save-excursion
+                     (vertical-motion 0 window)
+                     (car (window-text-pixel-size window (point) (line-end-position))))
+                 start))
+         result)
+    (dolist (row rows)
+      (let* ((body (cera--own-face row))
+             (size (if pixels (string-pixel-width body) (string-width body)))
+             (offset (+ size (* unit cera-pane-right-padding)))
+             (left (- (* width unit) offset)))
+        (when (and (null result) (< left (+ used unit)))
+          (push "" result))
+        (push (concat
+               (if pixels
+                   (propertize " " 'display `(space :align-to (- right (,offset))))
+                 (make-string (max 0 (- left (if result 0 used))) ?\s))
+               body)
+              result)))
+    (when result (mapconcat #'identity (nreverse result) "\n"))))
 
 (defun cera--last-row-column (window)
   "Return the column the line point is on ends at, on its last row in WINDOW.
@@ -1223,17 +1261,22 @@ to cover, and carries them after itself instead."
   (let* ((eol (goto-char (line-end-position)))
          (ending (= eol (point-max))))
     (dolist (geometry (cera-shown-widths shown))
-      (when-let* ((text (cera--beside-text panes (cdr geometry)
-                                           (cera-shown-column shown)
-                                           (cera--last-row-column (car geometry)))))
-        (let ((overlay (make-overlay eol (if ending eol (1+ eol)) nil t nil)))
-          (unless ending
-            (overlay-put overlay 'face (cera--pane-face)))
-          (overlay-put overlay 'cera t)
-          (overlay-put overlay 'priority 1001)
-          (overlay-put overlay 'window (car geometry))
-          (overlay-put overlay (if ending 'after-string 'before-string) text)
-          (push overlay (cera-shown-overlays shown)))))))
+      (let* ((window (car geometry))
+             (width (cdr geometry))
+             (column (cera-shown-column shown))
+             (start (cera--last-row-column window))
+             (text (if (eq column 'right)
+                       (cera--right-text panes width start window)
+                     (cera--beside-text panes width column start))))
+        (when text
+          (let ((overlay (make-overlay eol (if ending eol (1+ eol)) nil t nil)))
+            (unless ending
+              (overlay-put overlay 'face (cera--pane-face)))
+            (overlay-put overlay 'cera t)
+            (overlay-put overlay 'priority 1001)
+            (overlay-put overlay 'window (car geometry))
+            (overlay-put overlay (if ending 'after-string 'before-string) text)
+            (push overlay (cera-shown-overlays shown))))))))
 
 (defun cera--reflow-shown (&optional window)
   "Lay the shown panes of WINDOW's buffer out again for its new width."

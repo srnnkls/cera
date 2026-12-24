@@ -1830,6 +1830,56 @@ the panes are drawn as."
   (should (equal (mapcar #'car (cera--text-rows "abcdefghij" 4 t))
                  '("abcd" "efgh" "ij"))))
 
+(ert-deftest cera-pane-right-measures-the-faced-row-in-pixels ()
+  "A larger face needs more room even with the same number of letters."
+  (skip-unless (display-graphic-p))
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (insert "x\n")
+      (let* ((shown (cera-pane-show
+                     (list (cera-pane :kind 'readonly :text "wide" :face '(:height 2.0))
+                           (cera-pane :kind 'readonly :text "wide" :face 'default))
+                     1 'right))
+             (rows (split-string (overlay-get (car (cera-shown-overlays shown))
+                                              'before-string)
+                                 "\n" t)))
+        (pcase-let ((`(space :align-to (- right (,large)))
+                     (get-text-property 0 'display (car rows)))
+                    (`(space :align-to (- right (,small)))
+                     (get-text-property 0 'display (cadr rows))))
+          (should (> large small)))))))
+
+(ert-deftest cera-pane-right-aligns-each-row-and-keeps-the-inset ()
+  "Each wrapped row and reply ends two columns before the right edge."
+  (with-temp-buffer
+    (insert "code\n")
+    (let ((cera-pane-right-padding 2))
+      (cl-letf (((symbol-function 'cera--display-widths) (lambda () '((nil . 16)))))
+        (let* ((shown (cera-pane-show
+                       (list (cera-pane :kind 'readonly :text "one two" :max-width 4)
+                             (cera-pane :kind 'readonly :text "ok" :indent 2))
+                       1 'right))
+               (overlay (car (cera-shown-overlays shown))))
+          (should (equal (overlay-get overlay 'before-string)
+                         "       one\n           two\n            ok"))
+          (should (equal (buffer-string) "code\n"))
+          (should-not (get-text-property 1 'face)))))))
+
+(ert-deftest cera-pane-right-moves-below-and-reflows-after-update ()
+  "A note that would cover the source gets its own row."
+  (with-temp-buffer
+    (insert "abcdefgh")
+    (let ((cera-pane-right-padding 1))
+      (cl-letf (((symbol-function 'cera--display-widths) (lambda () '((nil . 12)))))
+        (let ((shown (cera-pane-show (list (cera-pane :kind 'readonly :text "xyz"))
+                                     1 'right)))
+          (should (equal (overlay-get (car (cera-shown-overlays shown)) 'after-string)
+                         "\n        xyz"))
+          (cera-pane-update shown (list (cera-pane :kind 'readonly :text "ok")))
+          (should (equal (overlay-get (car (cera-shown-overlays shown)) 'after-string)
+                         " ok")))))))
+
 (ert-deftest cera-pane-show-beside-sets-rows-out-from-the-column ()
   "Beside a line the first row starts at COLUMN and the rest under it."
   (with-temp-buffer
