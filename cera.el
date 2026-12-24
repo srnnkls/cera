@@ -1167,6 +1167,23 @@ The cap counts the pane's indentation, so the text has what is left."
       (max 1 (min room (- max-width (cera-pane-indent pane))))
     room))
 
+(defun cera--beside-rows (panes room)
+  "Return the faced rows of PANES with ROOM columns available."
+  (mapcan
+   (lambda (pane)
+     (let ((indent (make-string (cera-pane-indent pane) ?\s))
+           (face (cera-pane-face pane)))
+       (mapcar (lambda (row)
+                 (concat indent
+                         (if face
+                             (propertize (copy-sequence (car row)) 'face face)
+                           (car row))))
+               (cera--pane-rows
+                (cera--pane-blocks pane)
+                (cera--capped pane (max 1 (- room (length indent))))
+                (cera-pane-wrap pane)))))
+   panes))
+
 (defun cera--beside-text (panes width column start)
   "Return PANES as rows set out from COLUMN beside a line ending at START.
 WIDTH is the columns the window shows.  The run up to the first row
@@ -1177,24 +1194,7 @@ as one past a truncated line or a wrapped line's long last row does,
 opens a line of its own under the line instead.  A window too narrow to
 leave a row room past COLUMN gets the rows unwrapped."
   (let* ((room (- width column 1))
-         (rows (mapcan
-                (lambda (pane)
-                  (let ((indent (make-string (cera-pane-indent pane) ?\s))
-                        (face (cera-pane-face pane)))
-                    (mapcar (lambda (row)
-                              (concat indent
-                                      (if face
-                                          (propertize (copy-sequence (car row))
-                                                      'face face)
-                                        (car row))))
-                            (cera--pane-rows
-                             (cera--pane-blocks pane)
-                             (cera--capped pane
-                                           (if (> room 8)
-                                               (max 1 (- room (length indent)))
-                                             most-positive-fixnum))
-                             (cera-pane-wrap pane)))))
-                panes)))
+         (rows (cera--beside-rows panes (if (> room 8) room most-positive-fixnum))))
     (when rows
       (let ((lead (max column (1+ start)))
             (body (mapconcat #'identity rows
