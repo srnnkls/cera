@@ -186,10 +186,14 @@ Show the read-only PANES, `cera-pane` structs with supplied text, by the line PO
 return a `cera-shown` handle. No field needs to be open.
 
 Without COLUMN, the panes are drawn under the line, as a field draws its supplied panes. With
-COLUMN, they are drawn beside it: the first row from COLUMN on the line itself, or one space past
+an integer COLUMN, they are drawn beside it: the first row from COLUMN on the line itself, or one space past
 its end when the line reaches further, and every following row from COLUMN on a line of its own.
 Beside a line, brackets are not drawn, and rows are not wrapped when fewer than 10 columns remain
 right of COLUMN. Each pane's `indent`, `wrap`, `max-width` and `face` apply either way.
+
+With COLUMN set to `right`, rows align to the window's right edge with
+`cera-pane-right-padding` columns of inset (default 2). The first row moves below the
+source line if it would overlap. Wrapping still uses columns.
 
 The panes follow the line as the buffer is edited and are laid out again when a window showing
 them changes width, one layout per window.
@@ -222,7 +226,7 @@ the predicate `cera-shown-p`.
 | `panes` | the panes shown |
 | `overlays` | the overlays drawing them, one per window |
 | `widths` | the window widths the overlays were laid out for |
-| `column` | the column for beside placement, or nil for under |
+| `column` | a column for beside placement, `right` for right alignment, or nil for under |
 
 ## Completion
 

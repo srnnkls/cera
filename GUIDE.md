@@ -235,7 +235,18 @@ line reaches further. Every following row starts at column 60 on a line of its o
 not drawn beside a line. When fewer than 10 columns remain between the column and the window's
 edge, the rows are not wrapped.
 
-Either way, each pane's `indent`, `wrap`, `max-width` and `face` apply, and the panes wear the
+To align the ends of rows at the right edge, even in a proportional font, use
+`right` in place of the column.
+
+```emacs-lisp
+(cera-pane-show panes (point) 'right)
+```
+
+Each row leaves `cera-pane-right-padding` columns free on the right (two by default).
+If there is no room after the source text, the first row starts below it. On graphical
+displays the offset uses the styled row's pixel width. On terminals it uses columns.
+
+In all three placements, each pane's `indent`, `wrap`, `max-width` and `face` apply, and the panes wear the
 default face where they have none of their own. The panes follow their line as the text around
 it is edited, and are laid out again when a window showing them changes width. Each window
 showing the buffer gets its own layout.
